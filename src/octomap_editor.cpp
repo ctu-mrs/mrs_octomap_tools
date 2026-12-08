@@ -1056,12 +1056,12 @@ namespace mrs_octomap_tools
         updateDrs(params);
       }
 
-      if (params.roi_move_minus_z)
+      if (params.roi_resize_minus_z)
       {
 
-        params.roi_height -= params.roi_move_step;
+        params.roi_height -= params.roi_resize_step;
 
-        params.roi_move_minus_z = false;
+        params.roi_resize_minus_z = false;
         updateDrs(params);
       }
 
