@@ -165,7 +165,6 @@ namespace mrs_octomap_tools
       return false;
     }
 
-    mrs_lib::ScopeTimer scope_time("pruneInBBX");
 
     std::shared_ptr<OcTree_t> octree_new = std::make_shared<OcTree_t>(octree->getResolution());
 
@@ -503,7 +502,7 @@ namespace mrs_octomap_tools
   bool refractor(std::shared_ptr<OcTree_t>& octree, const int fractor, double& new_resolution, Node_t* node)
   {
 
-    mrs_lib::ScopeTimer timer("refractor");
+    mrs_lib::ScopeTimer timer(node->shared_from_this(), "refractor");
 
     timer.checkpoint("pruning");
 
@@ -801,7 +800,6 @@ namespace mrs_octomap_tools
   bool clear(std::shared_ptr<OcTree_t>& octree)
   {
 
-    mrs_lib::ScopeTimer scope_timer("clear");
 
     octree->clear();
 
@@ -862,7 +860,6 @@ namespace mrs_octomap_tools
   bool copyInsideBBX(std::shared_ptr<OcTree_t>& from, std::shared_ptr<OcTree_t>& to, const octomap::point3d& p_min, const octomap::point3d& p_max)
   {
 
-    mrs_lib::ScopeTimer scope_time("copyInsideBBX()");
 
     octomap::OcTreeKey minKey, maxKey;
 
@@ -897,7 +894,6 @@ namespace mrs_octomap_tools
   bool copyInsideBBX2(std::shared_ptr<OcTree_t>& from, std::shared_ptr<OcTree_t>& to, const octomap::point3d& p_min, const octomap::point3d& p_max)
   {
 
-    mrs_lib::ScopeTimer scope_time("copyInsideBBX2()");
 
     octomap::OcTreeKey minKey, maxKey;
 

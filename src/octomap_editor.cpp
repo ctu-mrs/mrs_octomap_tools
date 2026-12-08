@@ -12,7 +12,9 @@
 #include <octomap/AbstractOcTree.h>
 #include <octomap/AbstractOccupancyOcTree.h>
 
+#include <mrs_lib/node.h>
 #include <mrs_lib/param_loader.h>
+#include <mrs_lib/dynparam_mgr.h>
 #include <mrs_lib/subscriber_handler.h>
 #include <mrs_lib/publisher_handler.h>
 #include <mrs_lib/attitude_converter.h>
@@ -37,12 +39,17 @@ namespace mrs_octomap_tools
   {
 
     template <typename OcTree_t>
-    class OctomapEditor : public rclcpp::Node
+    class OctomapEditor : public mrs_lib::Node
     {
     public:
       explicit OctomapEditor(const rclcpp::NodeOptions& options);
 
     private:
+      rclcpp::Node::SharedPtr node_;
+      rclcpp::Clock::SharedPtr clock_;
+
+      void initialize();
+
       bool is_initialized_ = false;
 
       // | ------------------------- params ------------------------- |
@@ -85,15 +92,76 @@ namespace mrs_octomap_tools
       // | -------------------- batch visualizer -------------------- |
 
       mrs_lib::BatchVisualizer bv_;
-      mrs_lib::PublisherHandler<visualization_msgs::msg::MarkerArray> pub_maker_texts_;
 
-      // | --------------- dynamic reconfigure server --------------- |
+      // | ------------------- dynamic parameters ------------------- |
 
-      boost::recursive_mutex mutex_drs_;
-      typedef mrs_octomap_tools::octomap_editorConfig DrsParams_t;
-      typedef dynamic_reconfigure::Server<DrsParams_t> Drs_t;
-      boost::shared_ptr<Drs_t> drs_;
-      void callbackDrs(mrs_octomap_tools::octomap_editorConfig& params, uint32_t level);
+      // the former dynamic_reconfigure config (cfg/octomap_editor.cfg), now ROS 2 parameters
+      struct DrsParams_t
+      {
+        std::string map_name;
+        double resolution = {};
+        bool action_set_unknown = {};
+        bool action_set_free = {};
+        bool action_remove_free = {};
+        bool action_set_unknown_to_free = {};
+        bool action_set_occupied = {};
+        bool action_clear_outside = {};
+        bool action_dilate = {};
+        bool action_erode = {};
+        bool action_copy = {};
+        bool action_clear = {};
+        bool action_remove_ceiling = {};
+        bool action_set_free_above_ground = {};
+        double free_above_ground_height = {};
+        double translate_x = {};
+        double translate_y = {};
+        double translate_z = {};
+        bool action_translate = {};
+        int fractor = {};
+        bool action_refractor = {};
+        int spec_size = {};
+        bool action_filter_specs = {};
+        double roi_move_step = {};
+        bool roi_move_plus_x = {};
+        bool roi_move_minus_x = {};
+        bool roi_move_plus_y = {};
+        bool roi_move_minus_y = {};
+        bool roi_move_plus_z = {};
+        bool roi_move_minus_z = {};
+        double roi_resize_step = {};
+        bool roi_resize_plus_x = {};
+        bool roi_resize_minus_x = {};
+        bool roi_resize_plus_y = {};
+        bool roi_resize_minus_y = {};
+        bool roi_resize_plus_z = {};
+        bool roi_resize_minus_z = {};
+        bool roi_fit_to_map = {};
+        double roi_x = {};
+        double roi_y = {};
+        double roi_z = {};
+        double roi_width = {};
+        double roi_depth = {};
+        double roi_height = {};
+        bool action_load = {};
+        bool action_save = {};
+        bool prune = {};
+        bool expand = {};
+        bool prune_in_roi = {};
+        bool expand_in_roi = {};
+        bool undo = {};
+      };
+
+      std::mutex mutex_drs_params_;
+      DrsParams_t drs_params_; // kept up to date by the DynparamMgr, guarded by mutex_drs_params_
+      std::shared_ptr<mrs_lib::DynparamMgr> dynparam_mgr_;
+      std::atomic<bool> drs_changed_ = false;
+
+      rclcpp::TimerBase::SharedPtr timer_drs_;
+      void timerDrs();
+
+      void callbackDrs(DrsParams_t params);
+      void updateDrs(const DrsParams_t& params);
+
       DrsParams_t params_;
       std::mutex mutex_params_;
     };
@@ -103,11 +171,20 @@ namespace mrs_octomap_tools
     /* onInit() //{ */
 
     template <typename OcTree_t>
-    OctomapEditor<OcTree_t>::OctomapEditor(const rclcpp::NodeOptions& options) : rclcpp::Node("octomap_editor", options)
+    OctomapEditor<OcTree_t>::OctomapEditor(const rclcpp::NodeOptions& options) : mrs_lib::Node("octomap_editor", options)
     {
-      RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: initializing");
+      initialize();
+    }
 
-      mrs_lib::ParamLoader param_loader(this->shared_from_this(), this->get_name());
+    template <typename OcTree_t>
+    void OctomapEditor<OcTree_t>::initialize()
+    {
+      node_ = this_node_ptr();
+      clock_ = node_->get_clock();
+
+      RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: initializing");
+
+      mrs_lib::ParamLoader param_loader(node_, "OctomapEditor");
 
       std::string custom_config_path;
       param_loader.loadParam("custom_config", custom_config_path);
@@ -150,12 +227,13 @@ namespace mrs_octomap_tools
       {
         RCLCPP_ERROR(node_->get_logger(), "[%s]: Could not load all non-optional parameters. Shutting down.", node_->get_name());
         rclcpp::shutdown();
+        return;
       }
 
 
       // | -------------------- batch visualizer -------------------- |
 
-      bv_ = mrs_lib::BatchVisualizer(nh_, "markers", "map_frame");
+      bv_ = mrs_lib::BatchVisualizer(node_, "markers", "map_frame");
       bv_.setPointsScale(0.5);
       bv_.setLinesScale(0.5);
 
@@ -165,24 +243,24 @@ namespace mrs_octomap_tools
       mrs_lib::PublisherHandlerOptions phopts;
       phopts.node = node_;
 
-      pub_maker_texts_ = mrs_lib::PublisherHandler<visualization_msgs::msg::MarkerArray>(phopts, "~/marker_texts");
+      pub_marker_texts_ = mrs_lib::PublisherHandler<visualization_msgs::msg::MarkerArray>(phopts, "~/marker_texts");
 
 
       pub_map_ = mrs_lib::PublisherHandler<octomap_msgs::msg::Octomap>(phopts, "~/octomap_out");
 
       // | --------------------- tf boradcaster --------------------- |
 
-      tf_broadcaster_ = mrs_lib::TransformBroadcaster();
+      tf_broadcaster_ = mrs_lib::TransformBroadcaster(node_);
 
       // | ---------------------- load the map ---------------------- |
 
       if (loadFromFile(params_.map_name))
       {
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: map loaded");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: map loaded");
         params_.resolution = octree_->getResolution();
       } else
       {
-        RCLCPP_ERROR(this->get_logger(), "[OctomapEditor]: could not load the map");
+        RCLCPP_ERROR(node_->get_logger(), "[OctomapEditor]: could not load the map");
         params_.resolution = 0;
       }
 
@@ -240,21 +318,82 @@ namespace mrs_octomap_tools
 
       params_.fractor = 2;
 
-      drs_.reset(new Drs_t(mutex_drs_, nh_));
-      drs_->updateConfig(params_);
-      Drs_t::CallbackType f = boost::bind(&OctomapEditor::callbackDrs, this, _1, _2);
-      drs_->setCallback(f);
+      // the actions are processed in timerDrs() since parameters cannot be set from the parameter callback
+      auto drs_cbk = [this]([[maybe_unused]] const auto& value) { drs_changed_ = true; };
+
+      dynparam_mgr_ = std::make_shared<mrs_lib::DynparamMgr>(node_, mutex_drs_params_);
+
+      dynparam_mgr_->register_param("map_name", &drs_params_.map_name, params_.map_name, mrs_lib::DynparamMgr::update_cbk_t<std::string>(drs_cbk));
+      dynparam_mgr_->register_param("resolution", &drs_params_.resolution, params_.resolution, mrs_lib::DynparamMgr::update_cbk_t<double>(drs_cbk));
+      dynparam_mgr_->register_param("action_set_unknown", &drs_params_.action_set_unknown, params_.action_set_unknown, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("action_set_free", &drs_params_.action_set_free, params_.action_set_free, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("action_remove_free", &drs_params_.action_remove_free, params_.action_remove_free, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("action_set_unknown_to_free", &drs_params_.action_set_unknown_to_free, params_.action_set_unknown_to_free, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("action_set_occupied", &drs_params_.action_set_occupied, params_.action_set_occupied, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("action_clear_outside", &drs_params_.action_clear_outside, params_.action_clear_outside, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("action_dilate", &drs_params_.action_dilate, params_.action_dilate, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("action_erode", &drs_params_.action_erode, params_.action_erode, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("action_copy", &drs_params_.action_copy, params_.action_copy, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("action_clear", &drs_params_.action_clear, params_.action_clear, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("action_remove_ceiling", &drs_params_.action_remove_ceiling, params_.action_remove_ceiling, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("action_set_free_above_ground", &drs_params_.action_set_free_above_ground, params_.action_set_free_above_ground, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("free_above_ground_height", &drs_params_.free_above_ground_height, params_.free_above_ground_height, mrs_lib::DynparamMgr::update_cbk_t<double>(drs_cbk));
+      dynparam_mgr_->register_param("translate_x", &drs_params_.translate_x, params_.translate_x, mrs_lib::DynparamMgr::update_cbk_t<double>(drs_cbk));
+      dynparam_mgr_->register_param("translate_y", &drs_params_.translate_y, params_.translate_y, mrs_lib::DynparamMgr::update_cbk_t<double>(drs_cbk));
+      dynparam_mgr_->register_param("translate_z", &drs_params_.translate_z, params_.translate_z, mrs_lib::DynparamMgr::update_cbk_t<double>(drs_cbk));
+      dynparam_mgr_->register_param("action_translate", &drs_params_.action_translate, params_.action_translate, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("fractor", &drs_params_.fractor, params_.fractor, mrs_lib::DynparamMgr::update_cbk_t<int>(drs_cbk));
+      dynparam_mgr_->register_param("action_refractor", &drs_params_.action_refractor, params_.action_refractor, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("spec_size", &drs_params_.spec_size, params_.spec_size, mrs_lib::DynparamMgr::update_cbk_t<int>(drs_cbk));
+      dynparam_mgr_->register_param("action_filter_specs", &drs_params_.action_filter_specs, params_.action_filter_specs, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("roi_move_step", &drs_params_.roi_move_step, params_.roi_move_step, mrs_lib::DynparamMgr::update_cbk_t<double>(drs_cbk));
+      dynparam_mgr_->register_param("roi_move_plus_x", &drs_params_.roi_move_plus_x, params_.roi_move_plus_x, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("roi_move_minus_x", &drs_params_.roi_move_minus_x, params_.roi_move_minus_x, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("roi_move_plus_y", &drs_params_.roi_move_plus_y, params_.roi_move_plus_y, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("roi_move_minus_y", &drs_params_.roi_move_minus_y, params_.roi_move_minus_y, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("roi_move_plus_z", &drs_params_.roi_move_plus_z, params_.roi_move_plus_z, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("roi_move_minus_z", &drs_params_.roi_move_minus_z, params_.roi_move_minus_z, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("roi_resize_step", &drs_params_.roi_resize_step, params_.roi_resize_step, mrs_lib::DynparamMgr::update_cbk_t<double>(drs_cbk));
+      dynparam_mgr_->register_param("roi_resize_plus_x", &drs_params_.roi_resize_plus_x, params_.roi_resize_plus_x, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("roi_resize_minus_x", &drs_params_.roi_resize_minus_x, params_.roi_resize_minus_x, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("roi_resize_plus_y", &drs_params_.roi_resize_plus_y, params_.roi_resize_plus_y, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("roi_resize_minus_y", &drs_params_.roi_resize_minus_y, params_.roi_resize_minus_y, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("roi_resize_plus_z", &drs_params_.roi_resize_plus_z, params_.roi_resize_plus_z, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("roi_resize_minus_z", &drs_params_.roi_resize_minus_z, params_.roi_resize_minus_z, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("roi_fit_to_map", &drs_params_.roi_fit_to_map, params_.roi_fit_to_map, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("roi_x", &drs_params_.roi_x, params_.roi_x, mrs_lib::DynparamMgr::update_cbk_t<double>(drs_cbk));
+      dynparam_mgr_->register_param("roi_y", &drs_params_.roi_y, params_.roi_y, mrs_lib::DynparamMgr::update_cbk_t<double>(drs_cbk));
+      dynparam_mgr_->register_param("roi_z", &drs_params_.roi_z, params_.roi_z, mrs_lib::DynparamMgr::update_cbk_t<double>(drs_cbk));
+      dynparam_mgr_->register_param("roi_width", &drs_params_.roi_width, params_.roi_width, mrs_lib::DynparamMgr::update_cbk_t<double>(drs_cbk));
+      dynparam_mgr_->register_param("roi_depth", &drs_params_.roi_depth, params_.roi_depth, mrs_lib::DynparamMgr::update_cbk_t<double>(drs_cbk));
+      dynparam_mgr_->register_param("roi_height", &drs_params_.roi_height, params_.roi_height, mrs_lib::DynparamMgr::update_cbk_t<double>(drs_cbk));
+      dynparam_mgr_->register_param("action_load", &drs_params_.action_load, params_.action_load, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("action_save", &drs_params_.action_save, params_.action_save, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("prune", &drs_params_.prune, params_.prune, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("expand", &drs_params_.expand, params_.expand, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("prune_in_roi", &drs_params_.prune_in_roi, params_.prune_in_roi, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("expand_in_roi", &drs_params_.expand_in_roi, params_.expand_in_roi, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+      dynparam_mgr_->register_param("undo", &drs_params_.undo, params_.undo, mrs_lib::DynparamMgr::update_cbk_t<bool>(drs_cbk));
+
+      if (!dynparam_mgr_->loaded_successfully())
+      {
+        RCLCPP_ERROR(node_->get_logger(), "[OctomapEditor]: could not register the dynamic parameters. Shutting down.");
+        rclcpp::shutdown();
+        return;
+      }
 
       // | ------------------------- timers ------------------------- |
 
-      timer_main_ = this->create_wall_timer(std::chrono::milliseconds(1000), // 1000ms = 1 second
-                                            std::bind(&OctomapEditor::timerMain, this));
+      timer_main_ = node_->create_wall_timer(std::chrono::milliseconds(1000), // 1000ms = 1 second
+                                             std::bind(&OctomapEditor::timerMain, this));
+
+      timer_drs_ = node_->create_wall_timer(std::chrono::milliseconds(100), std::bind(&OctomapEditor::timerDrs, this));
 
 
       // | --------------------- finish the init -------------------- |
 
       is_initialized_ = true;
-      RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: initialized");
+      RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: initialized");
     }
 
     //}
@@ -264,7 +403,7 @@ namespace mrs_octomap_tools
     /* callbackDrs() //{ */
 
     template <typename OcTree_t>
-    void OctomapEditor<OcTree_t>::callbackDrs(DrsParams_t& params, [[maybe_unused]] uint32_t level)
+    void OctomapEditor<OcTree_t>::callbackDrs(DrsParams_t params)
     {
 
       if (!is_initialized_)
@@ -272,7 +411,7 @@ namespace mrs_octomap_tools
         return;
       }
 
-      RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: drs action started");
+      RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: drs action started");
 
       {
         std::scoped_lock lock(mutex_params_);
@@ -289,22 +428,28 @@ namespace mrs_octomap_tools
 
       // | ------------------- process the actions ------------------ |
 
+      if (!octree_ && !params.action_load)
+      {
+        RCLCPP_WARN(node_->get_logger(), "[OctomapEditor]: no map is loaded, load one first");
+        return;
+      }
+
       /* resolution //{ */
 
-      if (fabs(octree_->getResolution() - params.resolution) > 1e-3 && !params.action_load)
+      if (!params.action_load && fabs(octree_->getResolution() - params.resolution) > 1e-3)
       {
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: changing resolution");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: changing resolution");
 
         saveToUndoList();
 
         {
           std::scoped_lock lock(mutex_octree_);
 
-          setResolution(octree_, params.resolution, this);
+          setResolution(octree_, params.resolution, node_.get());
         }
 
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -316,19 +461,19 @@ namespace mrs_octomap_tools
       if (params.action_refractor)
       {
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: changing fractor");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: changing fractor");
 
         saveToUndoList();
 
         {
           std::scoped_lock lock(mutex_octree_);
 
-          refractor(octree_, params.fractor, octree_resolution_, this);
+          refractor(octree_, params.fractor, octree_resolution_, node_.get());
         }
 
         params.action_refractor = false;
         params.resolution = octree_resolution_;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -340,7 +485,7 @@ namespace mrs_octomap_tools
       if (params.action_remove_ceiling)
       {
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: removing ceiling");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: removing ceiling");
 
         saveToUndoList();
 
@@ -358,7 +503,7 @@ namespace mrs_octomap_tools
         }
 
         params.action_remove_ceiling = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -370,7 +515,7 @@ namespace mrs_octomap_tools
       if (params.action_filter_specs)
       {
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: filterin specs");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: filterin specs");
 
         saveToUndoList();
 
@@ -388,7 +533,7 @@ namespace mrs_octomap_tools
         }
 
         params.action_filter_specs = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -400,7 +545,7 @@ namespace mrs_octomap_tools
       if (params.action_copy)
       {
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: copy test");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: copy test");
 
         saveToUndoList();
 
@@ -411,7 +556,7 @@ namespace mrs_octomap_tools
         }
 
         params.action_copy = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -423,7 +568,7 @@ namespace mrs_octomap_tools
       if (params.action_clear)
       {
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: clear test");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: clear test");
 
         saveToUndoList();
 
@@ -434,7 +579,7 @@ namespace mrs_octomap_tools
         }
 
         params.action_clear = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -450,15 +595,15 @@ namespace mrs_octomap_tools
 
         if (loadFromFile(params.map_name))
         {
-          RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: map loaded");
+          RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: map loaded");
           params.resolution = octree_->getResolution();
         } else
         {
-          RCLCPP_ERROR(this->get_logger(), "[OctomapEditor]: could not load the map");
+          RCLCPP_ERROR(node_->get_logger(), "[OctomapEditor]: could not load the map");
         }
 
         params.action_load = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -472,14 +617,14 @@ namespace mrs_octomap_tools
 
         if (saveToFile(params.map_name))
         {
-          RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: map saved");
+          RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: map saved");
         } else
         {
-          RCLCPP_ERROR(this->get_logger(), "[OctomapEditor]: could not save the map");
+          RCLCPP_ERROR(node_->get_logger(), "[OctomapEditor]: could not save the map");
         }
 
         params.action_save = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
       }
 
       //}
@@ -489,7 +634,7 @@ namespace mrs_octomap_tools
       if (params.action_set_unknown)
       {
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: setting ROI unknown");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: setting ROI unknown");
 
         saveToUndoList();
 
@@ -500,7 +645,7 @@ namespace mrs_octomap_tools
         }
 
         params.action_set_unknown = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -512,7 +657,7 @@ namespace mrs_octomap_tools
       if (params.action_set_free)
       {
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: setting ROI free");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: setting ROI free");
 
         saveToUndoList();
 
@@ -523,7 +668,7 @@ namespace mrs_octomap_tools
         }
 
         params.action_set_free = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -535,7 +680,7 @@ namespace mrs_octomap_tools
       if (params.action_set_unknown_to_free)
       {
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: setting unknown in ROI to free");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: setting unknown in ROI to free");
 
         saveToUndoList();
 
@@ -546,7 +691,7 @@ namespace mrs_octomap_tools
         }
 
         params.action_set_unknown_to_free = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -558,7 +703,7 @@ namespace mrs_octomap_tools
       if (params.action_remove_free)
       {
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: remove free in ROI");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: remove free in ROI");
 
         saveToUndoList();
 
@@ -569,7 +714,7 @@ namespace mrs_octomap_tools
         }
 
         params.action_remove_free = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -581,18 +726,18 @@ namespace mrs_octomap_tools
       if (params.action_dilate)
       {
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: dilating map");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: dilating map");
 
         saveToUndoList();
 
         {
           std::scoped_lock lock(mutex_octree_);
 
-          morphologyOperation(octree_, DILATE, roi_min, roi_max, this);
+          morphologyOperation(octree_, DILATE, roi_min, roi_max, node_.get());
         }
 
         params.action_dilate = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -604,18 +749,18 @@ namespace mrs_octomap_tools
       if (params.action_erode)
       {
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: eroding map");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: eroding map");
 
         saveToUndoList();
 
         {
           std::scoped_lock lock(mutex_octree_);
 
-          morphologyOperation(octree_, ERODE, roi_min, roi_max, this);
+          morphologyOperation(octree_, ERODE, roi_min, roi_max, node_.get());
         }
 
         params.action_erode = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -627,7 +772,7 @@ namespace mrs_octomap_tools
       if (params.action_set_free_above_ground)
       {
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: setting ROI free above ground");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: setting ROI free above ground");
 
         saveToUndoList();
 
@@ -638,7 +783,7 @@ namespace mrs_octomap_tools
         }
 
         params.action_set_free_above_ground = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -650,7 +795,7 @@ namespace mrs_octomap_tools
       if (params.action_set_occupied)
       {
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: setting ROI occupied");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: setting ROI occupied");
 
         saveToUndoList();
 
@@ -661,7 +806,7 @@ namespace mrs_octomap_tools
         }
 
         params.action_set_occupied = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -673,7 +818,7 @@ namespace mrs_octomap_tools
       if (params.action_clear_outside)
       {
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: clearing outside ROI");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: clearing outside ROI");
 
         saveToUndoList();
 
@@ -684,7 +829,7 @@ namespace mrs_octomap_tools
         }
 
         params.action_clear_outside = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -696,18 +841,18 @@ namespace mrs_octomap_tools
       if (params.prune_in_roi)
       {
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: pruning in ROI");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: pruning in ROI");
 
         {
           std::scoped_lock lock(mutex_octree_);
 
-          mrs_lib::ScopeTimer scope_timer("Prune in ROI");
+          mrs_lib::ScopeTimer scope_timer(node_, "Prune in ROI");
 
           pruneInBBX(octree_, roi_min, roi_max);
         }
 
         params.prune_in_roi = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -719,18 +864,18 @@ namespace mrs_octomap_tools
       if (params.expand_in_roi)
       {
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: expanding in ROI");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: expanding in ROI");
 
         {
           std::scoped_lock lock(mutex_octree_);
 
-          mrs_lib::ScopeTimer scope_timer("Expand in ROI");
+          mrs_lib::ScopeTimer scope_timer(node_, "Expand in ROI");
 
           expandInBBX(octree_, roi_min, roi_max);
         }
 
         params.expand_in_roi = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -742,18 +887,18 @@ namespace mrs_octomap_tools
       if (params.prune)
       {
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: pruning");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: pruning");
 
         {
           std::scoped_lock lock(mutex_octree_);
 
-          mrs_lib::ScopeTimer scope_time("prune()");
+          mrs_lib::ScopeTimer scope_time(node_, "prune()");
 
           octree_->prune();
         }
 
         params.prune = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -765,18 +910,18 @@ namespace mrs_octomap_tools
       if (params.expand)
       {
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: expanding");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: expanding");
 
         {
           std::scoped_lock lock(mutex_octree_);
 
-          mrs_lib::ScopeTimer scope_time("expand()");
+          mrs_lib::ScopeTimer scope_time(node_, "expand()");
 
           octree_->expand();
         }
 
         params.expand = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -788,18 +933,18 @@ namespace mrs_octomap_tools
       if (params.action_translate)
       {
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: translating map");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: translating map");
 
         {
           std::scoped_lock lock(mutex_octree_);
 
-          mrs_lib::ScopeTimer scope_time("expand()");
+          mrs_lib::ScopeTimer scope_time(node_, "expand()");
 
-          translateMap(octree_, params.translate_x, params.translate_y, params.translate_z, this);
+          translateMap(octree_, params.translate_x, params.translate_y, params.translate_z, node_.get());
         }
 
         params.action_translate = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -814,7 +959,7 @@ namespace mrs_octomap_tools
         params.roi_x += params.roi_move_step;
 
         params.roi_move_plus_x = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
       }
 
       if (params.roi_move_minus_x)
@@ -823,7 +968,7 @@ namespace mrs_octomap_tools
         params.roi_x -= params.roi_move_step;
 
         params.roi_move_minus_x = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
       }
 
       if (params.roi_move_plus_y)
@@ -832,7 +977,7 @@ namespace mrs_octomap_tools
         params.roi_y += params.roi_move_step;
 
         params.roi_move_plus_y = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
       }
 
       if (params.roi_move_minus_y)
@@ -841,7 +986,7 @@ namespace mrs_octomap_tools
         params.roi_y -= params.roi_move_step;
 
         params.roi_move_minus_y = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
       }
 
       if (params.roi_move_plus_z)
@@ -850,7 +995,7 @@ namespace mrs_octomap_tools
         params.roi_z += params.roi_move_step;
 
         params.roi_move_plus_z = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
       }
 
       if (params.roi_move_minus_z)
@@ -859,7 +1004,7 @@ namespace mrs_octomap_tools
         params.roi_z -= params.roi_move_step;
 
         params.roi_move_minus_z = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
       }
 
       //}
@@ -872,7 +1017,7 @@ namespace mrs_octomap_tools
         params.roi_width += params.roi_resize_step;
 
         params.roi_resize_plus_x = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
       }
 
       if (params.roi_resize_minus_x)
@@ -881,7 +1026,7 @@ namespace mrs_octomap_tools
         params.roi_width -= params.roi_resize_step;
 
         params.roi_resize_minus_x = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
       }
 
       if (params.roi_resize_plus_y)
@@ -890,7 +1035,7 @@ namespace mrs_octomap_tools
         params.roi_depth += params.roi_resize_step;
 
         params.roi_resize_plus_y = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
       }
 
       if (params.roi_resize_minus_y)
@@ -899,7 +1044,7 @@ namespace mrs_octomap_tools
         params.roi_depth -= params.roi_resize_step;
 
         params.roi_resize_minus_y = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
       }
 
       if (params.roi_resize_plus_z)
@@ -908,7 +1053,7 @@ namespace mrs_octomap_tools
         params.roi_height += params.roi_resize_step;
 
         params.roi_resize_plus_z = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
       }
 
       if (params.roi_move_minus_z)
@@ -917,7 +1062,7 @@ namespace mrs_octomap_tools
         params.roi_height -= params.roi_move_step;
 
         params.roi_move_minus_z = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
       }
 
       //}
@@ -929,7 +1074,7 @@ namespace mrs_octomap_tools
 
         std::scoped_lock lock(mutex_octree_);
 
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: setting ROI to fit the map");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: setting ROI to fit the map");
 
         double min_x, min_y, min_z;
         double max_x, max_y, max_z;
@@ -946,7 +1091,7 @@ namespace mrs_octomap_tools
         params.roi_height = fabs(min_z - max_z);
 
         params.roi_fit_to_map = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
       }
 
       //}
@@ -961,7 +1106,7 @@ namespace mrs_octomap_tools
         params.resolution = octree_->getResolution();
 
         params.undo = false;
-        drs_->updateConfig(params);
+        updateDrs(params);
 
         map_updated_ = true;
       }
@@ -974,7 +1119,7 @@ namespace mrs_octomap_tools
         params_ = params;
       }
 
-      RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: drs action finished");
+      RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: drs action finished");
     }
 
     //}
@@ -990,10 +1135,45 @@ namespace mrs_octomap_tools
       {
         return;
       }
-      RCLCPP_INFO_ONCE(this->get_logger(), "[OctomapEditor]: main timer spinning");
+      RCLCPP_INFO_ONCE(node_->get_logger(), "[OctomapEditor]: main timer spinning");
       publishMap();
       publishMarkers();
       publishTf();
+    }
+
+    //}
+
+    /* timerDrs() //{ */
+
+    template <typename OcTree_t>
+    void OctomapEditor<OcTree_t>::timerDrs()
+    {
+      if (!is_initialized_ || !drs_changed_.exchange(false))
+      {
+        return;
+      }
+
+      auto params = mrs_lib::get_mutexed(mutex_drs_params_, drs_params_);
+
+      callbackDrs(params);
+    }
+
+    //}
+
+    /* updateDrs() //{ */
+
+    // pushes the modified parameters (e.g., reset action flags) back to ROS
+    template <typename OcTree_t>
+    void OctomapEditor<OcTree_t>::updateDrs(const DrsParams_t& params)
+    {
+      mrs_lib::set_mutexed(mutex_drs_params_, params, drs_params_);
+
+      const auto result = dynparam_mgr_->update_to_ros();
+
+      if (!result.successful)
+      {
+        RCLCPP_WARN(node_->get_logger(), "[OctomapEditor]: could not update the parameters: %s", result.reason.c_str());
+      }
     }
 
 //}
@@ -1022,13 +1202,13 @@ namespace mrs_octomap_tools
           bool tree_read = tree->readBinary(file_path);
           if (!tree_read)
           {
-            RCLCPP_ERROR(this->get_logger(), "[OctomapEditor]: could not read binary OcTree file");
+            RCLCPP_ERROR(node_->get_logger(), "[OctomapEditor]: could not read binary OcTree file");
             return false;
           }
           octree_ = std::shared_ptr<OcTree_t>(tree);
           if (!octree_)
           {
-            RCLCPP_ERROR(this->get_logger(), "[OctomapEditor]: Could not read OcTree file. Are you using correct octree_type?");
+            RCLCPP_ERROR(node_->get_logger(), "[OctomapEditor]: Could not read OcTree file. Are you using correct octree_type?");
             return false;
           }
         } else if (suffix == ".ot")
@@ -1042,7 +1222,7 @@ namespace mrs_octomap_tools
           octree_ = std::shared_ptr<OcTree_t>(OcTree);
           if (!octree_)
           {
-            RCLCPP_ERROR(this->get_logger(), "[OctomapEditor]: Could not read OcTree file. Are you using correct octree_type?");
+            RCLCPP_ERROR(node_->get_logger(), "[OctomapEditor]: Could not read OcTree file. Are you using correct octree_type?");
             return false;
           }
         } else
@@ -1166,12 +1346,12 @@ namespace mrs_octomap_tools
       }
       catch (std::filesystem::filesystem_error& e)
       {
-        RCLCPP_ERROR(this->get_logger(), "[OctomapEditor]: failed to copy map to the backup path");
+        RCLCPP_ERROR(node_->get_logger(), "[OctomapEditor]: failed to copy map to the backup path");
       }
 
       if (!octree_->write(tmp_file_path))
       {
-        RCLCPP_ERROR(this->get_logger(), "[OctomapEditor]: error writing to file '%s'", file_path.c_str());
+        RCLCPP_ERROR(node_->get_logger(), "[OctomapEditor]: error writing to file '%s'", file_path.c_str());
         return false;
       }
 
@@ -1181,7 +1361,7 @@ namespace mrs_octomap_tools
       }
       catch (std::filesystem::filesystem_error& e)
       {
-        RCLCPP_ERROR(this->get_logger(), "[OctomapEditor]: failed to rename temporary file to final path");
+        RCLCPP_ERROR(node_->get_logger(), "[OctomapEditor]: failed to rename temporary file to final path");
       }
 
       return true;
@@ -1198,13 +1378,13 @@ namespace mrs_octomap_tools
       {
         octomap_msgs::msg::Octomap map;
         map.header.frame_id = "map_frame";
-        map.header.stamp = this->now(); // or this->get_clock()->now()
+        map.header.stamp = clock_->now(); // or this->get_clock()->now()
         if (octomap_msgs::fullMapToMsg(*octree_, map))
         {
           pub_map_.publish(map);
         } else
         {
-          RCLCPP_ERROR(this->get_logger(), "[OctomapServer]: error serializing local octomap to full representation");
+          RCLCPP_ERROR(node_->get_logger(), "[OctomapServer]: error serializing local octomap to full representation");
         }
       }
     }
@@ -1389,7 +1569,7 @@ namespace mrs_octomap_tools
 
       // Create a TransformStamped message
       geometry_msgs::msg::TransformStamped tf;
-      tf.header.stamp = this->now(); // or this->get_clock()->now()
+      tf.header.stamp = clock_->now(); // or this->get_clock()->now()
       tf.header.frame_id = "map_frame";
       tf.child_frame_id = "roi_frame";
 
@@ -1408,7 +1588,7 @@ namespace mrs_octomap_tools
       }
       catch (...)
       {
-        RCLCPP_ERROR(this->get_logger(), "[Odometry]: Exception caught during publishing TF: %s - %s.", tf.child_frame_id.c_str(), tf.header.frame_id.c_str());
+        RCLCPP_ERROR(node_->get_logger(), "[Odometry]: Exception caught during publishing TF: %s - %s.", tf.child_frame_id.c_str(), tf.header.frame_id.c_str());
       }
     }
 
@@ -1426,10 +1606,10 @@ namespace mrs_octomap_tools
           octree_ = undoo_list_.back();
           undoo_list_.pop_back();
         }
-        RCLCPP_INFO(this->get_logger(), "[OctomapEditor]: undone last change");
+        RCLCPP_INFO(node_->get_logger(), "[OctomapEditor]: undone last change");
       } else
       {
-        RCLCPP_WARN(this->get_logger(), "[OctomapEditor]: already at the last change");
+        RCLCPP_WARN(node_->get_logger(), "[OctomapEditor]: already at the last change");
       }
     }
 

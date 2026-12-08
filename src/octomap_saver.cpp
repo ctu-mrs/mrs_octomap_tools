@@ -8,6 +8,7 @@
 #include <octomap_msgs/msg/octomap.hpp>
 #include <octomap_msgs/conversions.h>
 
+#include <mrs_lib/node.h>
 #include <mrs_lib/param_loader.h>
 #include <mrs_lib/subscriber_handler.h>
 
@@ -26,13 +27,18 @@ namespace mrs_octomap_tools
     /* class OctomapSaver //{ */
 
     template <typename OcTreeT>
-    class OctomapSaver : public rclcpp::Node
+    class OctomapSaver : public mrs_lib::Node
     {
 
     public:
       explicit OctomapSaver(const rclcpp::NodeOptions& options);
 
     private:
+      rclcpp::Node::SharedPtr node_;
+      rclcpp::Clock::SharedPtr clock_;
+
+      void initialize();
+
       bool is_initialized_ = false;
 
       // | ------------------------- params ------------------------- |
@@ -59,11 +65,20 @@ namespace mrs_octomap_tools
     /* constructor //{ */
 
     template <typename OcTreeT>
-    OctomapSaver<OcTreeT>::OctomapSaver(const rclcpp::NodeOptions& options) : rclcpp::Node("octomap_saver", options)
+    OctomapSaver<OcTreeT>::OctomapSaver(const rclcpp::NodeOptions& options) : mrs_lib::Node("octomap_saver", options)
     {
-      RCLCPP_INFO(this->get_logger(), "[OctomapSaver]: initializing");
+      initialize();
+    }
 
-      mrs_lib::ParamLoader param_loader(this->shared_from_this(), "OctomapSaver");
+    template <typename OcTreeT>
+    void OctomapSaver<OcTreeT>::initialize()
+    {
+      node_ = this_node_ptr();
+      clock_ = node_->get_clock();
+
+      RCLCPP_INFO(node_->get_logger(), "[OctomapSaver]: initializing");
+
+      mrs_lib::ParamLoader param_loader(node_, "OctomapSaver");
 
       param_loader.loadParam("map_path", _map_path_);
       param_loader.loadParam("map/name", _map_name_);
@@ -71,7 +86,7 @@ namespace mrs_octomap_tools
 
       if (!param_loader.loadedSuccessfully())
       {
-        RCLCPP_ERROR(this->get_logger(), "[OctomapSaver]: could not load all parameters");
+        RCLCPP_ERROR(node_->get_logger(), "[OctomapSaver]: could not load all parameters");
         rclcpp::shutdown();
         return;
       }
@@ -79,7 +94,7 @@ namespace mrs_octomap_tools
       // | ----------------------- subscribers ---------------------- |
 
       mrs_lib::SubscriberHandlerOptions shopts;
-      shopts.node = this->shared_from_this();
+      shopts.node = node_;
       shopts.node_name = "OctomapSaver";
       shopts.no_message_timeout = mrs_lib::no_timeout;
       shopts.threadsafe = true;
@@ -94,7 +109,7 @@ namespace mrs_octomap_tools
 
       is_initialized_ = true;
 
-      RCLCPP_INFO(this->get_logger(), "[OctomapSaver]: initialized");
+      RCLCPP_INFO(node_->get_logger(), "[OctomapSaver]: initialized");
     }
 
 
@@ -111,13 +126,13 @@ namespace mrs_octomap_tools
         return;
       }
 
-      RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 1000, "[OctomapSaver]: getting octomap");
+      RCLCPP_INFO_THROTTLE(node_->get_logger(), *clock_, 1000, "[OctomapSaver]: getting octomap");
 
       auto octomap = msg;
 
       if (!checkType(octomap->id))
       {
-        RCLCPP_ERROR_THROTTLE(this->get_logger(), *this->get_clock(), 2000, "Wrong octomap type. Change octree_type parameter.");
+        RCLCPP_ERROR_THROTTLE(node_->get_logger(), *clock_, 2000, "Wrong octomap type. Change octree_type parameter.");
         return;
       }
 
@@ -133,7 +148,7 @@ namespace mrs_octomap_tools
 
       if (!tree_ptr)
       {
-        RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000, "[OctomapSaver]: octomap message is empty!");
+        RCLCPP_WARN_THROTTLE(node_->get_logger(), *clock_, 1000, "[OctomapSaver]: octomap message is empty!");
         return;
       }
 
@@ -164,7 +179,7 @@ namespace mrs_octomap_tools
       }
       catch (std::filesystem::filesystem_error& e)
       {
-        RCLCPP_ERROR(this->get_logger(), "[OctomapEditor]: failed to copy map to the backup path");
+        RCLCPP_ERROR(node_->get_logger(), "[OctomapEditor]: failed to copy map to the backup path");
       }
 
       std::string suffix = file_path.substr(file_path.length() - 3, 3);
@@ -181,7 +196,7 @@ namespace mrs_octomap_tools
 
       if (!succ)
       {
-        RCLCPP_ERROR(this->get_logger(), "[OctomapEditor]: error writing to file '%s'", file_path.c_str());
+        RCLCPP_ERROR(node_->get_logger(), "[OctomapEditor]: error writing to file '%s'", file_path.c_str());
         return false;
       }
 
@@ -191,10 +206,10 @@ namespace mrs_octomap_tools
       }
       catch (std::filesystem::filesystem_error& e)
       {
-        RCLCPP_ERROR(this->get_logger(), "[OctomapEditor]: failed to copy map to the backup path");
+        RCLCPP_ERROR(node_->get_logger(), "[OctomapEditor]: failed to copy map to the backup path");
       }
 
-      RCLCPP_INFO(this->get_logger(), "[OctomapSaver]: map saved");
+      RCLCPP_INFO(node_->get_logger(), "[OctomapSaver]: map saved");
 
       return true;
     }
@@ -206,7 +221,7 @@ namespace mrs_octomap_tools
     template <typename OcTreeT>
     bool OctomapSaver<OcTreeT>::checkType(std::string type_id)
     {
-      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000, "[OctomapSaver]: Cannot verify octomap type.");
+      RCLCPP_WARN_THROTTLE(node_->get_logger(), *clock_, 2000, "[OctomapSaver]: Cannot verify octomap type.");
       return true; // Try deserialization, might crash though
     }
 

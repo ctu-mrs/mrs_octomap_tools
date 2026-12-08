@@ -6,6 +6,7 @@
 #include <octomap_msgs/msg/octomap.hpp>
 #include <octomap_msgs/conversions.h>
 
+#include <mrs_lib/node.h>
 #include <mrs_lib/param_loader.h>
 #include <mrs_lib/subscriber_handler.h>
 #include <mrs_lib/attitude_converter.h>
@@ -42,17 +43,20 @@ namespace mrs_octomap_tools
     /* class OctomapRvizVisualizer //{ */
 
     template <typename OcTree_t>
-    class OctomapRvizVisualizer : public rclcpp::Node
+    class OctomapRvizVisualizer : public mrs_lib::Node
     {
     public:
       explicit OctomapRvizVisualizer(const rclcpp::NodeOptions& options);
 
     private:
+      rclcpp::Node::SharedPtr node_;
+      rclcpp::Clock::SharedPtr clock_;
+
+      void initialize();
+
       bool is_initialized_ = false;
 
       mrs_lib::SubscriberHandler<octomap_msgs::msg::Octomap> sh_octomap_;
-
-      void callbackOctomap(const octomap_msgs::msg::Octomap::ConstSharedPtr msg);
 
       // normal markers
 
@@ -94,11 +98,20 @@ namespace mrs_octomap_tools
     };
 
     template <typename OcTree_t>
-    OctomapRvizVisualizer<OcTree_t>::OctomapRvizVisualizer(const rclcpp::NodeOptions& options) : rclcpp::Node("octomap_rviz_visualizer", options)
+    OctomapRvizVisualizer<OcTree_t>::OctomapRvizVisualizer(const rclcpp::NodeOptions& options) : mrs_lib::Node("octomap_rviz_visualizer", options)
     {
-      RCLCPP_INFO(this->get_logger(), "[OctomapRvizVisualizer]: initializing");
+      initialize();
+    }
 
-      mrs_lib::ParamLoader param_loader(this->shared_from_this(), "OctomapRvizVisualizer");
+    template <typename OcTree_t>
+    void OctomapRvizVisualizer<OcTree_t>::initialize()
+    {
+      node_ = this_node_ptr();
+      clock_ = node_->get_clock();
+
+      RCLCPP_INFO(node_->get_logger(), "[OctomapRvizVisualizer]: initializing");
+
+      mrs_lib::ParamLoader param_loader(node_, "OctomapRvizVisualizer");
 
       param_loader.loadParam("occupied_throttled_rate", throttle_occupied_vis_);
       param_loader.loadParam("free_throttled_rate", throttle_free_vis_);
@@ -123,14 +136,14 @@ namespace mrs_octomap_tools
 
       if (!param_loader.loadedSuccessfully())
       {
-        RCLCPP_ERROR(this->get_logger(), "[OctomapRvizVisualizer]: could not load all parameters");
+        RCLCPP_ERROR(node_->get_logger(), "[OctomapRvizVisualizer]: could not load all parameters");
         rclcpp::shutdown();
         return;
       }
 
       // PublisherHandler options
       mrs_lib::PublisherHandlerOptions phopts;
-      phopts.node = this->shared_from_this();
+      phopts.node = node_;
 
       pub_occupied_marker_ = mrs_lib::PublisherHandler<visualization_msgs::msg::MarkerArray>(phopts, "~/occupied_cells_vis_array_out");
       pub_free_marker_ = mrs_lib::PublisherHandler<visualization_msgs::msg::MarkerArray>(phopts, "~/free_cells_vis_array_out");
@@ -140,8 +153,8 @@ namespace mrs_octomap_tools
       pub_free_pc_ = mrs_lib::PublisherHandler<sensor_msgs::msg::PointCloud2>(phopts, "~/octomap_free_centers_out");
 
 
-      time_last_occupied_published_ = rclcpp::Time(0);
-      time_last_free_published_ = rclcpp::Time(0);
+      time_last_occupied_published_ = rclcpp::Time(0, 0, clock_->get_clock_type());
+      time_last_free_published_ = rclcpp::Time(0, 0, clock_->get_clock_type());
 
 
       // | ---------------------- check params ---------------------- |
@@ -149,18 +162,18 @@ namespace mrs_octomap_tools
       if (_use_height_map_ && _use_colored_map_)
       {
         std::string msg = std::string("You enabled both height map and RGBcolor registration.") + " This is contradictory. " + "Defaulting to height map.";
-        RCLCPP_WARN(this->get_logger(), "[%s]: %s", this->get_name(), msg.c_str());
+        RCLCPP_WARN(node_->get_logger(), "[%s]: %s", node_->get_name(), msg.c_str());
         _use_colored_map_ = false;
       }
       if (_use_colored_map_)
       {
         if (checkType<OcTree_t>("ColorOcTree"))
         {
-          RCLCPP_WARN(this->get_logger(), "[%s]: Using RGB color registration (if information available)", this->get_name());
+          RCLCPP_WARN(node_->get_logger(), "[%s]: Using RGB color registration (if information available)", node_->get_name());
         } else
         {
-          RCLCPP_WARN(this->get_logger(), "[%s]: Colored map requested, but this node does not support colors. Change octree_type in launch file.",
-                      this->get_name());
+          RCLCPP_WARN(node_->get_logger(), "[%s]: Colored map requested, but this node does not support colors. Change octree_type in launch file.",
+                      node_->get_name());
         }
       }
 
@@ -178,7 +191,7 @@ namespace mrs_octomap_tools
 
       sh_octomap_ = mrs_lib::SubscriberHandler<octomap_msgs::msg::Octomap>(shopts, "~/octomap_in", callback);
       is_initialized_ = true;
-      RCLCPP_INFO(this->get_logger(), "[OctomapRvizVisualizer]: initialized");
+      RCLCPP_INFO(node_->get_logger(), "[OctomapRvizVisualizer]: initialized");
     }
 
     //}
@@ -194,7 +207,7 @@ namespace mrs_octomap_tools
       {
         return;
       }
-      RCLCPP_INFO_ONCE(this->get_logger(), "[OctomapRvizVisualizer]: getting octomap");
+      RCLCPP_INFO_ONCE(node_->get_logger(), "[OctomapRvizVisualizer]: getting octomap");
 
       bool occupied_subscribed = pub_occupied_marker_.getNumSubscribers() > 0;
       bool throttled_occupied_subscribed = pub_throttled_occupied_marker_.getNumSubscribers() > 0;
@@ -206,14 +219,14 @@ namespace mrs_octomap_tools
       if (!occupied_subscribed && !throttled_occupied_subscribed && !free_subscribed && !throttled_free_subscribed && !pc_occupied_subscribed
           && !pc_free_subscribed)
       {
-        RCLCPP_INFO_THROTTLE(this->get_logger(), *get_clock(), 1000, "[OctomapRvizVisualizer]: nobody subscribed to our messages, not processing octomap");
+        RCLCPP_INFO_THROTTLE(node_->get_logger(), *clock_, 1000, "[OctomapRvizVisualizer]: nobody subscribed to our messages, not processing octomap");
         return;
       }
 
       auto octomap = msg;
       if (!checkType<OcTree_t>(octomap->id))
       {
-        RCLCPP_ERROR_THROTTLE(this->get_logger(), *get_clock(), 2000, "Wrong octomap type. Change octree_type parameter.");
+        RCLCPP_ERROR_THROTTLE(node_->get_logger(), *clock_, 2000, "Wrong octomap type. Change octree_type parameter.");
         return;
       }
 
@@ -228,7 +241,7 @@ namespace mrs_octomap_tools
 
       if (!tree_ptr)
       {
-        RCLCPP_WARN_THROTTLE(this->get_logger(), *get_clock(), 1000, "[OctomapRvizVisualizer]: octomap message is empty!");
+        RCLCPP_WARN_THROTTLE(node_->get_logger(), *clock_, 1000, "[OctomapRvizVisualizer]: octomap message is empty!");
         return;
       }
 
@@ -368,7 +381,7 @@ namespace mrs_octomap_tools
         {
           double size = octree->getNodeSize(i);
           occupied_marker_array.markers[i].header.frame_id = world_frame;
-          occupied_marker_array.markers[i].header.stamp = now();
+          occupied_marker_array.markers[i].header.stamp = clock_->now();
           occupied_marker_array.markers[i].ns = "map";
           occupied_marker_array.markers[i].id = i;
           occupied_marker_array.markers[i].type = visualization_msgs::msg::Marker::CUBE_LIST;
@@ -394,12 +407,12 @@ namespace mrs_octomap_tools
         // Publish throttled
         if (throttled_occupied_subscribed)
         {
-          const double last_pub_time = (now() - time_last_occupied_published_).seconds();
+          const double last_pub_time = (clock_->now() - time_last_occupied_published_).seconds();
           const double max_time = 1.0 / throttle_occupied_vis_;
           if (last_pub_time >= max_time)
           {
             pub_throttled_occupied_marker_.publish(occupied_marker_array);
-            time_last_occupied_published_ = now();
+            time_last_occupied_published_ = clock_->now();
           }
         }
       }
@@ -411,7 +424,7 @@ namespace mrs_octomap_tools
         {
           double size = octree->getNodeSize(i);
           free_marker_array.markers[i].header.frame_id = world_frame;
-          free_marker_array.markers[i].header.stamp = now();
+          free_marker_array.markers[i].header.stamp = clock_->now();
           free_marker_array.markers[i].ns = "map";
           free_marker_array.markers[i].id = i;
           free_marker_array.markers[i].type = visualization_msgs::msg::Marker::CUBE_LIST;
@@ -434,12 +447,12 @@ namespace mrs_octomap_tools
         // Publish throttled
         if (throttled_free_subscribed)
         {
-          const double last_pub_time = (now() - time_last_free_published_).seconds();
+          const double last_pub_time = (clock_->now() - time_last_free_published_).seconds();
           const double max_time = 1.0 / throttle_free_vis_;
           if (last_pub_time >= max_time)
           {
             pub_throttled_free_marker_.publish(free_marker_array);
-            time_last_free_published_ = now();
+            time_last_free_published_ = clock_->now();
           }
         }
       }
@@ -450,7 +463,7 @@ namespace mrs_octomap_tools
         sensor_msgs::msg::PointCloud2 cloud;
         pcl::toROSMsg(occupied_pcl_cloud, cloud);
         cloud.header.frame_id = world_frame;
-        cloud.header.stamp = now();
+        cloud.header.stamp = clock_->now();
         pub_occupied_pc_.publish(cloud);
       }
 
@@ -460,7 +473,7 @@ namespace mrs_octomap_tools
         sensor_msgs::msg::PointCloud2 cloud;
         pcl::toROSMsg(free_pcl_cloud, cloud);
         cloud.header.frame_id = world_frame;
-        cloud.header.stamp = now();
+        cloud.header.stamp = clock_->now();
         pub_free_pc_.publish(cloud);
       }
     }
@@ -537,7 +550,7 @@ namespace mrs_octomap_tools
     template <typename OcTree_t>
     bool OctomapRvizVisualizer<OcTree_t>::getColor(typename OcTree_t::NodeType& node, std_msgs::msg::ColorRGBA& color_out)
     {
-      /* RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "[Octomap_rviz_visualizer]: Cannot get color."); */
+      /* RCLCPP_WARN_THROTTLE(get_logger(), *clock_, 2000, "[Octomap_rviz_visualizer]: Cannot get color."); */
       return false;
     }
 
