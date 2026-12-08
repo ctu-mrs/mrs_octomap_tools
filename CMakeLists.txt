@@ -9,7 +9,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Compiler options
 add_compile_options(-O3 -DOCTOMAP_NODEBUGOUT)
 add_compile_options(-fPIC)
-add_compile_options(${PCL_COMPILE_OPTIONS})
 
 # Set the compile options to show code warnings
 if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -30,12 +29,12 @@ set(DEPENDENCIES
   rclcpp
   rclcpp_components
   std_msgs
-  octomap_msgs
-  octomap_ros
-  pcl_conversions
-  pcl_msgs
-  pcl_ros
+  geometry_msgs
+  sensor_msgs
   visualization_msgs
+  octomap
+  octomap_msgs
+  pcl_conversions
   mrs_lib
 )
 
@@ -49,13 +48,36 @@ foreach(DEP IN LISTS DEPENDENCIES)
   find_package(${DEP} REQUIRED)
 endforeach()
 
+find_package(PCL REQUIRED COMPONENTS common)
+
+set(TARGET_DEPENDENCIES
+  rclcpp::rclcpp
+  rclcpp_components::component
+  ${std_msgs_TARGETS}
+  ${geometry_msgs_TARGETS}
+  ${sensor_msgs_TARGETS}
+  ${visualization_msgs_TARGETS}
+  ${OCTOMAP_LIBRARIES}
+  ${octomap_msgs_TARGETS}
+  ${PCL_LIBRARIES}
+  ${pcl_conversions_TARGETS}
+  ${pcl_conversions_LIBRARIES}
+  mrs_lib::mrs_lib
+)
+
+set(TARGET_INCLUDE_DIRS
+  ${OCTOMAP_INCLUDE_DIRS}
+  ${PCL_INCLUDE_DIRS}
+  ${pcl_conversions_INCLUDE_DIRS}
+)
+
 # OctomapRvizVisualizer
 add_library(OctomapTools_OctomapRvizVisualizer SHARED
   src/octomap_rviz_visualizer.cpp
 )
 
-ament_target_dependencies(OctomapTools_OctomapRvizVisualizer
-  ${DEPENDENCIES}
+target_link_libraries(OctomapTools_OctomapRvizVisualizer
+  ${TARGET_DEPENDENCIES}
 )
 
 # OctomapEditor
@@ -63,8 +85,8 @@ add_library(OctomapTools_OctomapEditor SHARED
   src/octomap_editor.cpp
 )
 
-ament_target_dependencies(OctomapTools_OctomapEditor
-  ${DEPENDENCIES}
+target_link_libraries(OctomapTools_OctomapEditor
+  ${TARGET_DEPENDENCIES}
 )
 
 # OctomapSaver
@@ -72,8 +94,8 @@ add_library(OctomapTools_OctomapSaver SHARED
   src/octomap_saver.cpp
 )
 
-ament_target_dependencies(OctomapTools_OctomapSaver
-  ${DEPENDENCIES}
+target_link_libraries(OctomapTools_OctomapSaver
+  ${TARGET_DEPENDENCIES}
 )
 
 foreach(library IN LISTS LIBRARIES)
@@ -81,8 +103,13 @@ foreach(library IN LISTS LIBRARIES)
     PUBLIC
       $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
       $<INSTALL_INTERFACE:include>
+      ${TARGET_INCLUDE_DIRS}
   )
 endforeach()
+
+rclcpp_components_register_nodes(OctomapTools_OctomapRvizVisualizer "OcTreeVisualizer" "ColorOcTreeVisualizer")
+rclcpp_components_register_nodes(OctomapTools_OctomapEditor "OcTreeEditor" "ColorOcTreeEditor")
+rclcpp_components_register_nodes(OctomapTools_OctomapSaver "OcTreeSaver" "ColorOcTreeSaver")
 
 # --------------------------------------------------------------
 # |                           Install                          |

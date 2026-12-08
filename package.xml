@@ -15,17 +15,22 @@
   <buildtool_depend>ament_cmake_ros</buildtool_depend>
 
   <depend>rclcpp</depend>
+  <depend>rclcpp_components</depend>
   <depend>std_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>octomap</depend>
   <depend>octomap_msgs</depend>
-  <depend>octomap_ros</depend>
   <depend>pcl_conversions</depend>
-  <depend>pcl_msgs</depend>
   <depend>ament_cmake</depend>
-  <depend>rclcpp_lifecycle</depend> <!-- Alternative à dynamic_reconfigure -->
   <depend>mrs_lib</depend> <!-- À vérifier pour la compatibilité ROS 2 -->
   <depend>visualization_msgs</depend>
 
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
 
 </package>
