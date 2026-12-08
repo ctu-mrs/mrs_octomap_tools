@@ -1,25 +1,30 @@
-name: editor
+# do not modify these
 root: ./
+name: editor
+socket_name: mrs
+attach: false
+tmux_options: -f <%= `ros2 pkg prefix --share mrs_uav_core`.strip %>/config/tmux.conf
+# you can modify these
 startup_window: editor
-pre_window: export RMW_IMPLEMENTATION=${RMW_IMPLEMENTATION:-rmw_zenoh_cpp} UAV_NAME=uav1
+pre_window: export RMW_IMPLEMENTATION=${RMW_IMPLEMENTATION:-rmw_zenoh_cpp}
 windows:
+  - router:
+      layout: tiled
+      panes:
+        - if [ "$RMW_IMPLEMENTATION" = "rmw_zenoh_cpp" ]; then ros2 run rmw_zenoh_cpp rmw_zenohd; else echo "RMW_IMPLEMENTATION=$RMW_IMPLEMENTATION, the zenoh router is not needed"; fi
   - editor:
       layout: tiled
       panes:
-        - waitForCore && ros2 launch mrs_octomap_tools octomap_editor.launch.py
+        - ros2 launch mrs_octomap_tools octomap_editor.launch.py
   - reconfigure:
       layout: tiled
       panes:
-        - waitForCore && ros2 run rqt_reconfigure rqt_reconfigure
+        - ros2 run rqt_reconfigure rqt_reconfigure
   - rviz:
       layout: tiled
       panes:
-        - waitForCore && ros2 run rviz2 rviz2 -d ./octomap_editor.rviz --ros-args -p use_sim_time:=true
-  - roscore:
-      layout: tiled
-      panes:
-        - roscore
+        - ros2 run rviz2 rviz2 -d ./octomap_editor.rviz
   - layout:
       layout: tiled
       panes:
-        - waitForCore && sleep 3; ~/.i3/layout_manager.sh ./layout.json
+        - sleep 5.0; ~/.i3/layout_manager.sh ./layout.json

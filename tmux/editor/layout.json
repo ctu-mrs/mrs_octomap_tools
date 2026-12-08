@@ -38,11 +38,11 @@
 											"x": 60,
 											"y": 60
 										},
-										"name": "octomap_editor.rviz* - RViz",
+										"name": "octomap_editor.rviz* - RViz2",
 										"percent": 0.55,
 										"swallows": [
 											{
-												"instance": "^rviz$"
+												"instance": "^rviz2$"
 											}
 										],
 										"type": "con"
