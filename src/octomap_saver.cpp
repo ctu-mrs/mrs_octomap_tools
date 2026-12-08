@@ -80,6 +80,39 @@ namespace mrs_octomap_tools
 
       mrs_lib::ParamLoader param_loader(node_, "OctomapSaver");
 
+      // | ----------------------- load configs ---------------------- |
+
+      // the custom config has priority over the config files
+      std::string custom_config_path;
+      param_loader.loadParam("custom_config", custom_config_path);
+
+      if (custom_config_path != "")
+      {
+        RCLCPP_INFO(node_->get_logger(), "[OctomapSaver]: loading custom config '%s'", custom_config_path.c_str());
+
+        if (!param_loader.addYamlFile(custom_config_path))
+        {
+          RCLCPP_ERROR(node_->get_logger(), "[OctomapSaver]: could not load the custom config '%s'", custom_config_path.c_str());
+          rclcpp::shutdown();
+          return;
+        }
+      }
+
+      std::vector<std::string> config_files;
+      param_loader.loadParam("config_files", config_files);
+
+      for (const auto& config_file : config_files)
+      {
+        RCLCPP_INFO(node_->get_logger(), "[OctomapSaver]: loading config file '%s'", config_file.c_str());
+
+        if (!param_loader.addYamlFile(config_file))
+        {
+          RCLCPP_ERROR(node_->get_logger(), "[OctomapSaver]: could not load the config file '%s'", config_file.c_str());
+          rclcpp::shutdown();
+          return;
+        }
+      }
+
       param_loader.loadParam("map_path", _map_path_);
       param_loader.loadParam("map/name", _map_name_);
       param_loader.loadParam("binary", _binary_);

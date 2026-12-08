@@ -113,6 +113,39 @@ namespace mrs_octomap_tools
 
       mrs_lib::ParamLoader param_loader(node_, "OctomapRvizVisualizer");
 
+      // | ----------------------- load configs ---------------------- |
+
+      // the custom config has priority over the config files
+      std::string custom_config_path;
+      param_loader.loadParam("custom_config", custom_config_path);
+
+      if (custom_config_path != "")
+      {
+        RCLCPP_INFO(node_->get_logger(), "[OctomapRvizVisualizer]: loading custom config '%s'", custom_config_path.c_str());
+
+        if (!param_loader.addYamlFile(custom_config_path))
+        {
+          RCLCPP_ERROR(node_->get_logger(), "[OctomapRvizVisualizer]: could not load the custom config '%s'", custom_config_path.c_str());
+          rclcpp::shutdown();
+          return;
+        }
+      }
+
+      std::vector<std::string> config_files;
+      param_loader.loadParam("config_files", config_files);
+
+      for (const auto& config_file : config_files)
+      {
+        RCLCPP_INFO(node_->get_logger(), "[OctomapRvizVisualizer]: loading config file '%s'", config_file.c_str());
+
+        if (!param_loader.addYamlFile(config_file))
+        {
+          RCLCPP_ERROR(node_->get_logger(), "[OctomapRvizVisualizer]: could not load the config file '%s'", config_file.c_str());
+          rclcpp::shutdown();
+          return;
+        }
+      }
+
       param_loader.loadParam("occupied_throttled_rate", throttle_occupied_vis_);
       param_loader.loadParam("free_throttled_rate", throttle_free_vis_);
       param_loader.loadParam("occupied/min_z", _occupancy_min_z_);
