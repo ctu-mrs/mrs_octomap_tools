@@ -233,7 +233,7 @@ namespace mrs_octomap_tools
 
       // | -------------------- batch visualizer -------------------- |
 
-      bv_ = mrs_lib::BatchVisualizer(node_, "markers", "map_frame");
+      bv_ = mrs_lib::BatchVisualizer(node_, "~/markers", "map_frame");
       bv_.setPointsScale(0.5);
       bv_.setLinesScale(0.5);
 
