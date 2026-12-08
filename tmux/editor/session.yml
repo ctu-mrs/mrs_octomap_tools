@@ -1,7 +1,7 @@
 name: editor
 root: ./
 startup_window: editor
-pre_window: export RMW_IMPLEMENTATION=rmw_zenoh_cpp; export UAV_NAME=uav1
+pre_window: export RMW_IMPLEMENTATION=${RMW_IMPLEMENTATION:-rmw_zenoh_cpp} UAV_NAME=uav1
 windows:
   - editor:
       layout: tiled
